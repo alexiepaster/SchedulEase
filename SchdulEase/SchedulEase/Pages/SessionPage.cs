@@ -3,6 +3,9 @@ namespace SchedulEase.Pages;
 /// <summary>Teacher only: start a class session (occupy a room) or clock out of the current one.</summary>
 public class SessionPage : Panel
 {
+    /// <summary>Set by RoomsPage so the clicked room is already selected here.</summary>
+    public static object PendingRoomId;
+
     public SessionPage(PortalShell shell)
     {
         BackColor = Theme.Canvas;
@@ -14,12 +17,13 @@ public class SessionPage : Panel
 
         Ui.Text(c, "Class Session", Theme.Pad, y, Theme.CardW, 28, 20, Theme.TextPrimary, true);
         y += 28;
-        Ui.Text(c, "Occupy a room for your class, then clock out when you're done.", Theme.Pad, y, Theme.CardW, 18, 12.5f, Theme.TextSecondary);
+        Ui.Text(c, "Enter your class code, then pick a room to occupy.", Theme.Pad, y, Theme.CardW, 18, 12.5f, Theme.TextSecondary);
         y += 32;
 
         var mine = Campus.SessionOfTeacher(teacher.Id);
         if (mine != null)
         {
+            PendingRoomId = null;
             Ui.Section(c, "Active Session", "Now", ref y);
             var card = new ActiveSessionCard(mine, () =>
             {
@@ -47,49 +51,79 @@ public class SessionPage : Panel
         const int ix = 14, iw = Theme.CardW - 28;
         int iy = 16;
 
-        var code = Ui.LabeledField(card, "Class Code", "", ix, ref iy, iw, "e.g. CS-301A");
+        // 1) Class code -> duration is set automatically
+        var code = Ui.LabeledField(card, "Class Code", "", ix, ref iy, iw, "e.g. 1818");
+
+        var info = new Label
+        {
+            Location = new Point(ix, iy),
+            Size = new Size(iw, 20),
+            Font = Theme.F(12f, true),
+            ForeColor = Theme.TextSecondary,
+            BackColor = Color.Transparent,
+            Text = "Enter the class code to set the duration."
+        };
+        card.Controls.Add(info);
+        iy += 28;
+
+        void UpdateDuration()
+        {
+            string text = code.Box.Text.Trim();
+            var found = CourseCodes.Find(text);
+            if (text.Length == 0)
+            {
+                info.Text = "Enter the class code to set the duration.";
+                info.ForeColor = Theme.TextSecondary;
+            }
+            else if (found == null)
+            {
+                info.Text = "Code not found.";
+                info.ForeColor = Color.FromArgb(185, 28, 28);
+            }
+            else
+            {
+                info.Text = $"Duration: {CourseCodes.Format(found.Minutes)}  -  {(found.IsMajor ? "Major subject" : "Minor subject")}";
+                info.ForeColor = Color.FromArgb(21, 128, 61);
+            }
+        }
+        code.Box.TextChanged += (_, _) => UpdateDuration();
+
+        // 2) Subject and section are typed by the teacher
         var subject = Ui.LabeledField(card, "Subject", "", ix, ref iy, iw, "e.g. Object-Oriented Programming");
         var section = Ui.LabeledField(card, "Section", "", ix, ref iy, iw, "e.g. BSCS-3A");
 
-        // Duration chips
-        Ui.Text(card, "Duration", ix, iy, iw, 16, 12, Theme.TextPrimary, true);
-        iy += 22;
-        int minutes = 90;
-        var chips = new List<(RoundedButton Button, int Minutes)>();
-        void RefreshChips()
-        {
-            foreach (var (button, m) in chips)
-            {
-                button.Look = m == minutes ? BtnLook.ChipActive : BtnLook.Chip;
-                button.Invalidate();
-            }
-        }
-        int cw = (iw - 16) / 3, i = 0;
-        foreach (int m in new[] { 60, 90, 120 })
-        {
-            int value = m;
-            var chip = Ui.Btn(card, $"{m} mins", ix + i * (cw + 8), iy, cw, 38, BtnLook.Chip, () => { minutes = value; RefreshChips(); }, 12, 12);
-            chips.Add((chip, m));
-            i++;
-        }
-        RefreshChips();
-        iy += 38 + 16;
-
-        // Room picker (available rooms only)
+        // 3) Room picker (available rooms only). Preselected if it came from the Rooms page.
         Ui.Text(card, "Room", ix, iy, iw, 16, 12, Theme.TextPrimary, true);
         var available = Campus.Rooms.Where(r => r.Status == RoomStatus.Available).OrderBy(r => r.BuildingId).ToList();
         var roomPicker = FieldBox.Dropdown();
         foreach (var r in available)
             roomPicker.Combo.Items.Add($"{Campus.FindBuilding(r.BuildingId).Title} · {r.Name}  ({r.Capacity} seats)");
-        if (available.Count > 0) roomPicker.Combo.SelectedIndex = 0;
+
+        int selected = available.FindIndex(r => object.Equals(PendingRoomId, r.Id));
+        PendingRoomId = null;
+        if (available.Count > 0) roomPicker.Combo.SelectedIndex = selected >= 0 ? selected : 0;
+
         Ui.Field(card, roomPicker, ix, iy + 22, iw);
         iy += 70;
 
         void Occupy()
         {
+            var found = CourseCodes.Find(code.Box.Text);
+            if (found == null) { shell.Toast("Enter a valid class code first."); return; }
+            if (string.IsNullOrWhiteSpace(subject.Box.Text)) { shell.Toast("Please enter the subject."); return; }
+            if (string.IsNullOrWhiteSpace(section.Box.Text)) { shell.Toast("Please enter the section."); return; }
             if (roomPicker.Combo.SelectedIndex < 0) { shell.Toast("No available room to occupy."); return; }
-            string error = Campus.StartSession(shell.User, code.Box.Text, subject.Box.Text, section.Box.Text,
-                                               minutes, available[roomPicker.Combo.SelectedIndex].Id);
+
+            var room = available[roomPicker.Combo.SelectedIndex];
+
+            // confirmation before occupying
+            var answer = MessageBox.Show(
+                $"Occupy {room.Name} for {CourseCodes.Format(found.Minutes)}?\n\n{found.Code} - {subject.Box.Text.Trim()} ({section.Box.Text.Trim()})",
+                "Confirm occupy", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (answer != DialogResult.Yes) return;
+
+            string error = Campus.StartSession(shell.User, code.Box.Text.Trim(), subject.Box.Text, section.Box.Text,
+                                               found.Minutes, room.Id);
             if (error != null) { shell.Toast(error); return; }
             shell.Toast("Room occupied. Your session is now live.");
             shell.Navigate(PortalPage.Session);
