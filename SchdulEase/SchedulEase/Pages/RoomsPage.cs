@@ -95,15 +95,28 @@ public class RoomsPage : Panel
         _body.SetContentHeight(_listTop + _list.Height + 20);
     }
 
-    void OnRoomAction(Classroom room)
-    {
-        if (!_canEdit) { RoomSheets.ShowDetails(_shell, room); return; }
+   void OnRoomAction(Classroom room)
+{
+    // Students: read-only details
+    if (!_canEdit) { RoomSheets.ShowDetails(_shell, room); return; }
 
-        if (room.Status == RoomStatus.Occupied)   // safety net: the button is already disabled
-        {
-            _shell.Toast("This room is occupied, so it can't be edited.");
-            return;
-        }
-        RoomSheets.ShowEdit(_shell, room, RebuildList);
+    // Teachers: only AVAILABLE rooms can be occupied
+    if (room.Status != RoomStatus.Available)
+    {
+        _shell.Toast(room.Status == RoomStatus.Occupied
+            ? "This room is occupied, so it can't be used."
+            : "This room can't be occupied right now.");
+        return;
     }
+
+    if (Campus.SessionOfTeacher(_shell.User.Id) != null)
+    {
+        _shell.Toast("You already have an active session. Clock out first.");
+        return;
+    }
+
+    // Go to the Class Session page with this room already selected
+    SessionPage.PendingRoomId = room.Id;
+    _shell.Navigate(PortalPage.Session);
+}
 }
